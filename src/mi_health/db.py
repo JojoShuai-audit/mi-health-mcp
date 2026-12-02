@@ -107,6 +107,17 @@ CREATE TABLE IF NOT EXISTS body_measurements (
     PRIMARY KEY (user_id, id)
 );
 
+CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
+    digest TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    challenge TEXT,
+    expires_at INTEGER NOT NULL,
+    grant_expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS skipped_records (
     user_id TEXT NOT NULL,
     data_type TEXT NOT NULL,

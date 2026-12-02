@@ -21,6 +21,7 @@ from mi_health.api.auth import (
     require_read_access,
     require_sync_access,
 )
+from mi_health.api.oauth import ChatGPTOAuth
 from mi_health.config import Settings
 from mi_health.credentials import CredentialStore
 from mi_health.db import Database
@@ -209,8 +210,13 @@ def create_app(settings: Settings, db: Database, store: CredentialStore, mcp=Non
             raise HTTPException(status_code=404, detail=f"unknown sync job: {job_id}") from exc
 
     if mcp is not None:
+        oauth = ChatGPTOAuth(settings, db, store) if settings.oauth_origin else None
+        if oauth:
+            oauth.install(app)
         mcp_app = mcp.streamable_http_app()
-        app.mount("/mcp", MCPAuthMiddleware(mcp_app, db))
+        app.mount("/mcp", MCPAuthMiddleware(
+            mcp_app, db, oauth.authenticate if oauth else None, oauth.challenge if oauth else "Bearer",
+        ))
 
     web_dir = Path(settings.web_dir)
     index_file = web_dir / "index.html"

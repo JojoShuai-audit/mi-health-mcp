@@ -6,13 +6,30 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import Tool, ToolAnnotations
 
-from mi_health.api.auth import require_current_scope
+from mi_health.api.auth import current_auth, require_current_scope
 from mi_health.services import QueryService
 
 
+class MiHealthMCP(FastMCP):
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        auth = current_auth.get()
+        if not auth or auth.prefix != "mhoa_":
+            return tools
+        return [
+            tool.model_copy(update={
+                "annotations": ToolAnnotations(readOnlyHint=True),
+                "meta": {"securitySchemes": [{"type": "oauth2", "scopes": ["read"]}]},
+            })
+            for tool in tools
+            if tool.name not in {"sync_data", "get_profile", "get_connection_status"}
+        ]
+
+
 def create_mcp(service: QueryService, allowed_hosts: list[str] | None = None) -> FastMCP:
-    mcp = FastMCP(
+    mcp = MiHealthMCP(
         "mi-health",
         instructions=(
             "Read-only Xiaomi health data (steps, heart rate, sleep/HRV, workouts, body, "
@@ -28,11 +45,17 @@ def create_mcp(service: QueryService, allowed_hosts: list[str] | None = None) ->
     @mcp.tool()
     def get_connection_status() -> dict[str, Any]:
         """Return configuration and per-type sync/freshness status."""
+        auth = current_auth.get()
+        if auth and auth.prefix == "mhoa_":
+            raise PermissionError("Static API key required")
         return service.status()
 
     @mcp.tool()
     def get_profile() -> dict[str, Any]:
         """Return the configured Xiaomi account identity (region/user id)."""
+        auth = current_auth.get()
+        if auth and auth.prefix == "mhoa_":
+            raise PermissionError("Static API key required")
         creds = service.credentials()
         return {
             "status": "ok",

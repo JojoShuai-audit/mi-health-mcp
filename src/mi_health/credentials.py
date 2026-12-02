@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from hashlib import sha256
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -26,6 +27,11 @@ class Credentials:
     user_id: str
     pass_token: str
     region: str
+
+    @property
+    def subject(self) -> str:
+        identity = json.dumps([self.region, self.user_id])
+        return sha256(identity.encode()).hexdigest()
 
 
 class CredentialStore:

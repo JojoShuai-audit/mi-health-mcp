@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from mi_health.api.auth import current_auth
 from mi_health.config import Settings
 from mi_health.credentials import CredentialStore
 from mi_health.db import Database
@@ -25,6 +26,9 @@ class QueryService:
         creds = self.store.get()
         if not creds:
             raise NotConfiguredError("Xiaomi credentials are not configured")
+        auth = current_auth.get()
+        if auth and auth.health_subject and auth.health_subject != creds.subject:
+            raise PermissionError("The linked Xiaomi account changed. Reauthorize the connection.")
         return creds
 
     def user_id(self) -> str:
@@ -56,7 +60,13 @@ class QueryService:
 
     def envelope(self, data_type: str, data: Any) -> dict[str, Any]:
         count = len(data) if isinstance(data, list) else 1
-        return {"status": "ok", "data": data, "meta": self.meta(data_type, count)}
+        meta = self.meta(data_type, count)
+        auth = current_auth.get()
+        if auth and auth.health_subject:
+            meta.pop("sync_error", None)
+            if isinstance(data, list):
+                data = [{key: value for key, value in row.items() if key != "user_id"} for row in data]
+        return {"status": "ok", "data": data, "meta": meta}
 
     @staticmethod
     def parse_date(value: str, name: str) -> str:

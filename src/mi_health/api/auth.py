@@ -6,11 +6,13 @@ import hashlib
 import json
 import secrets
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.provider import AccessToken
 
 from mi_health.db import Database
 
@@ -26,6 +28,7 @@ class AuthContext:
     prefix: str
     label: str | None
     scopes: frozenset[str]
+    health_subject: str | None = None
 
 
 def hash_key(token: str) -> str:
@@ -129,9 +132,14 @@ def require_current_scope(scope: str) -> AuthContext:
 class MCPAuthMiddleware:
     """ASGI middleware for the mounted MCP app."""
 
-    def __init__(self, app, db: Database):
+    def __init__(
+        self, app, db: Database, oauth_authenticate: Callable[[str], AuthContext | None] | None = None,
+        challenge: str = "Bearer",
+    ):
         self.app = app
         self.db = db
+        self.oauth_authenticate = oauth_authenticate
+        self.challenge = challenge
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -140,6 +148,8 @@ class MCPAuthMiddleware:
         headers = dict(scope.get("headers", []))
         token = extract_token(headers)
         ctx = authenticate(self.db, token) if token else None
+        if not ctx and token and self.oauth_authenticate and headers.get(b"authorization", b"").lower().startswith(b"bearer "):
+            ctx = self.oauth_authenticate(token)
         if not ctx:
             body = json.dumps({"status": "error", "error": {"message": "unauthorized"}}).encode()
             await send(
@@ -149,12 +159,18 @@ class MCPAuthMiddleware:
                     "headers": [
                         (b"content-type", b"application/json"),
                         (b"content-length", str(len(body)).encode()),
-                        (b"www-authenticate", b"Bearer"),
+                        (b"www-authenticate", self.challenge.encode("ascii")),
                     ],
                 }
             )
             await send({"type": "http.response.body", "body": body})
             return
+        if self.oauth_authenticate:
+            # Bind Streamable HTTP sessions to the authenticated principal,
+            # so an OAuth token cannot inherit a session with sync permissions.
+            scope = {**scope, "user": AuthenticatedUser(AccessToken(
+                token=token, client_id=ctx.key_id, scopes=sorted(ctx.scopes), subject=ctx.health_subject,
+            ))}
         reset = current_auth.set(ctx)
         try:
             await self.app(scope, receive, send)
