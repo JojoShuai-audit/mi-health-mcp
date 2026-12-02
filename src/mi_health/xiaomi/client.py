@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import struct
@@ -122,6 +123,10 @@ class MiFitnessCloudAdapter(DataAdapter):
         self.max_pages = 200
         self.request_retries = 3
         self.http_timeout = 20.0
+        # Local dates (YYYY-MM-DD, record timezone) whose body records are quarantined.
+        self.body_quarantine_dates: frozenset[str] = frozenset()
+        # Metadata only (no measured values) about records skipped during iteration.
+        self.skipped_records: list[dict[str, Any]] = []
 
     async def connect(self) -> bool:
         async with self._connect_lock:
@@ -679,24 +684,74 @@ class MiFitnessCloudAdapter(DataAdapter):
 
         records = await self._fetch_key("weight", start_date, end_date)
         for item in records:
-            payload = self._parse_value(item)
-            measured_at = self._record_datetime(item)
-            yield BodyMeasurement(
-                id=f"mi_fitness_weight_{int(item.get('time', 0))}",
-                provider="mi_fitness",
-                source_type="cloud_session",
-                user_id=self.user_id or "unknown",
-                timestamp=measured_at,
-                weight_kg=float(payload.get("weight", 0)),
-                bmi=float(payload["bmi"]) if payload.get("bmi") is not None else None,
-                body_fat_pct=self._optional_float(payload.get("body_fat_rate")),
-                muscle_mass_kg=self._optional_float(payload.get("muscle_rate")),
-                water_pct=self._optional_float(payload.get("moisture_rate")),
-                bone_mass_kg=self._optional_float(payload.get("bone_mass")),
-                visceral_fat_score=self._optional_int(payload.get("visceral_fat")),
-                basal_metabolism_kcal=self._optional_int(payload.get("basal_metabolism")),
-                metabolic_age=self._optional_int(payload.get("body_age")),
-            )
+            try:
+                measured_at = self._record_datetime(item)
+                record_id = f"mi_fitness_weight_{int(item.get('time', 0))}"
+            except (TypeError, ValueError, OverflowError, OSError):
+                self._skip("body_measurements", None, "bad_timestamp", None)
+                continue
+            if measured_at.date().isoformat() in self.body_quarantine_dates:
+                self._skip("body_measurements", record_id, "quarantined_date", measured_at)
+                continue
+            try:
+                payload = self._parse_value(item)
+                if not isinstance(payload, dict):
+                    raise ValueError("payload is not an object")
+                weight = self._positive_float(payload.get("weight"))
+                if weight is None:
+                    self._skip("body_measurements", record_id, "missing_or_invalid_weight", measured_at)
+                    continue
+                yield BodyMeasurement(
+                    id=record_id,
+                    provider="mi_fitness",
+                    source_type="cloud_session",
+                    user_id=self.user_id or "unknown",
+                    timestamp=measured_at,
+                    weight_kg=weight,
+                    bmi=self._positive_float(payload.get("bmi")),
+                    body_fat_pct=self._positive_float(payload.get("body_fat_rate"), max_value=100),
+                    muscle_mass_kg=self._positive_float(payload.get("muscle_rate")),
+                    water_pct=self._positive_float(payload.get("moisture_rate"), max_value=100),
+                    bone_mass_kg=self._positive_float(payload.get("bone_mass")),
+                    visceral_fat_score=self._positive_int(payload.get("visceral_fat")),
+                    basal_metabolism_kcal=self._positive_int(payload.get("basal_metabolism")),
+                    metabolic_age=self._positive_int(payload.get("body_age")),
+                )
+            except (ValueError, TypeError, KeyError, OverflowError) as exc:
+                # pydantic.ValidationError and json.JSONDecodeError are ValueErrors. Log the
+                # error class only: messages can embed the measured values.
+                self._skip("body_measurements", record_id, f"malformed:{type(exc).__name__}", measured_at)
+
+    def _skip(self, data_type: str, record_id: str | None, reason: str, at: datetime | None) -> None:
+        self.skipped_records.append(
+            {
+                "data_type": data_type,
+                "record_id": record_id,
+                "reason": reason,
+                "record_at": at.isoformat() if at else None,
+            }
+        )
+        logger.warning("skipped %s record (%s)", data_type, reason)
+
+    @staticmethod
+    def _positive_float(value: Any, max_value: float | None = None) -> float | None:
+        """Parse a strictly positive finite number; anything else (missing, 0, junk) is None."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(parsed) or parsed <= 0:
+            return None
+        if max_value is not None and parsed > max_value:
+            return None
+        return parsed
+
+    @classmethod
+    def _positive_int(cls, value: Any) -> int | None:
+        parsed = cls._positive_float(value)
+        return None if parsed is None or int(parsed) <= 0 else int(parsed)
 
     async def iter_heart_rate(
         self,

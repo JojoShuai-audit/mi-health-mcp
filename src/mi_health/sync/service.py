@@ -64,6 +64,7 @@ class SyncService:
         client.http_timeout = 20.0
         client.request_retries = 3
         client.max_pages = 200
+        client.body_quarantine_dates = frozenset(self.settings.body_quarantine_dates)
         return client
 
     async def sync_type(
@@ -94,6 +95,7 @@ class SyncService:
         run_id = self.db.start_run(creds.user_id, data_type)
         client = self._client(creds)
         records = 0
+        skipped_total = 0
         last_record_at: str | None = None
         chunks: list[dict[str, Any]] = []
         try:
@@ -106,6 +108,11 @@ class SyncService:
                 chunk_end_text = chunk_end.isoformat()
                 rows = [row async for row in self._iter(client, data_type, chunk_start_text, chunk_end_text)]
                 written = self._upsert(data_type, rows)
+                skipped = list(getattr(client, "skipped_records", []))
+                if skipped:
+                    client.skipped_records.clear()
+                    self.db.record_skipped(creds.user_id, skipped)
+                skipped_total += len(skipped)
                 chunk_last = self._max_record(data_type, rows)
                 if chunk_last:
                     last_record_at = max(last_record_at or "", chunk_last)
@@ -115,6 +122,7 @@ class SyncService:
                         "start_date": chunk_start_text,
                         "end_date": chunk_end_text,
                         "records": written,
+                        "skipped": len(skipped),
                         "data_as_of": chunk_last,
                     }
                 )
@@ -132,6 +140,7 @@ class SyncService:
                 "start_date": start.isoformat(),
                 "end_date": end.isoformat(),
                 "records": records,
+                "skipped": skipped_total,
                 "chunks": chunks,
             }
         except Exception as exc:  # noqa: BLE001 - reported to API/UI

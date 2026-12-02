@@ -107,6 +107,16 @@ CREATE TABLE IF NOT EXISTS body_measurements (
     PRIMARY KEY (user_id, id)
 );
 
+CREATE TABLE IF NOT EXISTS skipped_records (
+    user_id TEXT NOT NULL,
+    data_type TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    record_at TEXT,
+    first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, data_type, record_id)
+);
+
 CREATE TABLE IF NOT EXISTS spo2_samples (
     user_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -385,6 +395,26 @@ class Database:
                     visceral_fat_score=excluded.visceral_fat_score,
                     basal_metabolism_kcal=excluded.basal_metabolism_kcal,
                     metabolic_age=excluded.metabolic_age, updated_at=CURRENT_TIMESTAMP
+                """,
+                values,
+            )
+        return len(values)
+
+    def record_skipped(self, user_id: str, rows: Iterable[dict[str, Any]]) -> int:
+        """Remember records that were not ingested (metadata only, never measured values)."""
+        values = [
+            (user_id, r["data_type"], r["record_id"], r["reason"], r.get("record_at"))
+            for r in rows
+            if r.get("record_id")
+        ]
+        if not values:
+            return 0
+        with self._write() as conn:
+            conn.executemany(
+                """
+                INSERT INTO skipped_records(user_id,data_type,record_id,reason,record_at)
+                VALUES (?,?,?,?,?)
+                ON CONFLICT(user_id,data_type,record_id) DO UPDATE SET reason=excluded.reason
                 """,
                 values,
             )

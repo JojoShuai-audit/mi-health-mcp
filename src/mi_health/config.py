@@ -31,6 +31,8 @@ class Settings:
     allowed_hosts: list[str]
     https_only: bool = False
     web_dir: Path = Path("web/dist")
+    # Local (record-timezone) dates whose body measurements are never ingested.
+    body_quarantine_dates: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls, **overrides: object) -> Settings:
@@ -52,6 +54,9 @@ class Settings:
             "allowed_hosts": [h.strip() for h in os.environ.get("MI_HEALTH_ALLOWED_HOSTS", "127.0.0.1,127.0.0.1:*,localhost,localhost:*").split(",") if h.strip()],
             "https_only": os.environ.get("MI_HEALTH_HTTPS_ONLY", "0").lower() in ("1", "true", "yes"),
             "web_dir": Path(os.environ.get("MI_HEALTH_WEB_DIR", "web/dist")),
+            "body_quarantine_dates": tuple(
+                d.strip() for d in os.environ.get("MI_HEALTH_BODY_QUARANTINE_DATES", "").split(",") if d.strip()
+            ),
         }
         values.update(overrides)
         return cls(**values)  # type: ignore[arg-type]
